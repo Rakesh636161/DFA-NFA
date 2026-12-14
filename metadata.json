@@ -1,0 +1,6 @@
+{
+  "name": "AUTOMATA LAB",
+  "description": "Interactive DFA & NFA construction, step-by-step Theory of Computation solver, and formal state-transition simulator.",
+  "requestFramePermissions": [],
+  "majorCapabilities": []
+}
