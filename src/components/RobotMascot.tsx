@@ -1,18 +1,35 @@
-export type RobotMood = 'idle' | 'dfa' | 'nfa';
+export type RobotMood =
+  | 'idle'
+  | 'dfa'
+  | 'nfa'
+  | 'nfa-to-dfa'
+  | 'dfa-minimization';
 
 interface RobotMascotProps {
   mood?: RobotMood;
 }
 
 export function RobotMascot({ mood = 'idle' }: RobotMascotProps) {
-  const accentColor = mood === 'nfa' ? '#a78bfa' : '#38bdf8';
+  const accentColor =
+    mood === 'nfa' || mood === 'nfa-to-dfa'
+      ? '#a78bfa'
+      : mood === 'dfa-minimization'
+        ? '#22d3ee'
+        : '#38bdf8';
 
   const secondaryGlow =
-    mood === 'nfa'
+    mood === 'nfa' || mood === 'nfa-to-dfa'
       ? 'rgba(139, 92, 246, 0.45)'
-      : 'rgba(59, 130, 246, 0.45)';
+      : mood === 'dfa-minimization'
+        ? 'rgba(6, 182, 212, 0.45)'
+        : 'rgba(59, 130, 246, 0.45)';
 
-  const headRotate = mood === 'dfa' ? -4 : mood === 'nfa' ? 4 : 0;
+  const headRotate =
+    mood === 'dfa' || mood === 'dfa-minimization'
+      ? -4
+      : mood === 'nfa' || mood === 'nfa-to-dfa'
+        ? 4
+        : 0;
 
   return (
     <div

@@ -1,6 +1,6 @@
-import { Download, RotateCcw, ZoomIn, ZoomOut } from 'lucide-react';
-import { useMemo, useRef, useState } from 'react';
-import { computeDiagramLayout } from '../engine/layoutEngine';
+import { Download, Maximize2, Move, RotateCcw, ZoomIn, ZoomOut } from 'lucide-react';
+import { PointerEvent, useMemo, useRef, useState } from 'react';
+import { computeDiagramLayout, wrapStateLabelLines } from '../engine/layoutEngine';
 import { ActiveTransitionRef, AutomatonSpec, EPSILON } from '../engine/types';
 
 interface StateDiagramProps {
@@ -25,6 +25,9 @@ export function StateDiagram({
   newlyAddedTransitions = [],
 }: StateDiagramProps) {
   const [zoom, setZoom] = useState(1);
+  const [pan, setPan] = useState({ x: 0, y: 0 });
+  const [isDragging, setIsDragging] = useState(false);
+  const dragOriginRef = useRef<{ x: number; y: number; panX: number; panY: number } | null>(null);
   const [selectedStateId, setSelectedStateId] = useState<string | null>(null);
   const svgRef = useRef<SVGSVGElement | null>(null);
 
@@ -55,6 +58,40 @@ export function StateDiagram({
     link.click();
     document.body.removeChild(link);
     URL.revokeObjectURL(url);
+  };
+
+  const handlePointerDown = (e: PointerEvent<HTMLDivElement>) => {
+    if ((e.target as HTMLElement).closest('[role="button"]')) return;
+    setIsDragging(true);
+    dragOriginRef.current = {
+      x: e.clientX,
+      y: e.clientY,
+      panX: pan.x,
+      panY: pan.y,
+    };
+  };
+
+  const handlePointerMove = (e: PointerEvent<HTMLDivElement>) => {
+    if (!isDragging || !dragOriginRef.current) return;
+    setPan({
+      x: dragOriginRef.current.panX + (e.clientX - dragOriginRef.current.x),
+      y: dragOriginRef.current.panY + (e.clientY - dragOriginRef.current.y),
+    });
+  };
+
+  const handlePointerEnd = () => {
+    setIsDragging(false);
+    dragOriginRef.current = null;
+  };
+
+  const handleResetView = () => {
+    setZoom(1);
+    setPan({ x: 0, y: 0 });
+  };
+
+  const handleFitView = () => {
+    setZoom(layout.width > 950 ? 0.85 : 1);
+    setPan({ x: 0, y: 0 });
   };
 
   const initialPos = layout.nodes.get(spec.initialState);
@@ -99,10 +136,14 @@ export function StateDiagram({
           )}
         </div>
 
-        <div className="flex items-center gap-1.5">
+        <div className="flex flex-wrap items-center gap-1.5">
+          <span className="hidden sm:inline-flex items-center gap-1 mr-1 text-[11px] text-slate-400">
+            <Move className="h-3 w-3" />
+            <span>Drag to pan</span>
+          </span>
           <button
             type="button"
-            onClick={() => setZoom((z) => Math.max(0.7, Number((z - 0.15).toFixed(2))))}
+            onClick={() => setZoom((z) => Math.max(0.55, Number((z - 0.15).toFixed(2))))}
             aria-label="Zoom out diagram"
             className="inline-flex h-8 w-8 items-center justify-center rounded-md border border-slate-700 bg-[#071024] text-slate-300 hover:border-cyan-400/60 hover:text-white cursor-pointer"
           >
@@ -113,7 +154,7 @@ export function StateDiagram({
           </span>
           <button
             type="button"
-            onClick={() => setZoom((z) => Math.min(1.6, Number((z + 0.15).toFixed(2))))}
+            onClick={() => setZoom((z) => Math.min(2.2, Number((z + 0.15).toFixed(2))))}
             aria-label="Zoom in diagram"
             className="inline-flex h-8 w-8 items-center justify-center rounded-md border border-slate-700 bg-[#071024] text-slate-300 hover:border-cyan-400/60 hover:text-white cursor-pointer"
           >
@@ -121,8 +162,19 @@ export function StateDiagram({
           </button>
           <button
             type="button"
-            onClick={() => setZoom(1)}
-            aria-label="Reset diagram zoom"
+            onClick={handleFitView}
+            aria-label="Fit diagram to screen"
+            title="Fit to screen"
+            className="inline-flex h-8 items-center gap-1 rounded-md border border-slate-700 bg-[#071024] px-2 text-xs text-slate-300 hover:border-cyan-400/60 hover:text-white cursor-pointer"
+          >
+            <Maximize2 className="h-3.5 w-3.5" />
+            <span className="hidden sm:inline">Fit</span>
+          </button>
+          <button
+            type="button"
+            onClick={handleResetView}
+            aria-label="Reset diagram zoom and pan"
+            title="Reset zoom and pan"
             className="inline-flex h-8 w-8 items-center justify-center rounded-md border border-slate-700 bg-[#071024] text-slate-300 hover:border-cyan-400/60 hover:text-white cursor-pointer"
           >
             <RotateCcw className="h-3.5 w-3.5" />
@@ -139,20 +191,27 @@ export function StateDiagram({
         </div>
       </div>
 
-      {/* SVG Canvas */}
+      {/* SVG Canvas (Zoom + Drag-to-Pan + Responsive Scroll) */}
       <div
         data-testid="automaton-diagram-canvas"
-        className="lab-stage-grid relative overflow-x-auto overflow-y-hidden p-4"
+        onPointerDown={handlePointerDown}
+        onPointerMove={handlePointerMove}
+        onPointerUp={handlePointerEnd}
+        onPointerLeave={handlePointerEnd}
+        className={`lab-stage-grid relative overflow-auto p-4 ${
+          isDragging ? 'cursor-grabbing' : 'cursor-grab'
+        }`}
       >
         <svg
           ref={svgRef}
           viewBox={`0 0 ${layout.width} ${layout.height}`}
           style={{
             width: `${Math.round(layout.width * zoom)}px`,
-            maxWidth: zoom <= 1 ? '100%' : 'none',
+            maxWidth: zoom <= 1 && pan.x === 0 ? '100%' : 'none',
             height: 'auto',
+            transform: `translate(${pan.x}px, ${pan.y}px)`,
           }}
-          className="mx-auto block select-none"
+          className="mx-auto block select-none transition-transform duration-75"
           role="img"
           aria-label={`State transition diagram for ${spec.title}`}
         >
@@ -391,15 +450,51 @@ export function StateDiagram({
                       strokeWidth="1.75"
                     />
                   )}
-                  <text
-                    textAnchor="middle"
-                    dy="0.35em"
-                    fill={textFill}
-                    style={{ fontFamily: 'IBM Plex Mono, monospace' }}
-                    className="text-[13px] font-semibold"
-                  >
-                    {state.label}
-                  </text>
+                  {(() => {
+                    const lines = wrapStateLabelLines(state.label);
+                    const fontSizeClass =
+                      layout.nodeRadius > 28
+                        ? lines.length > 1
+                          ? 'text-[11px]'
+                          : 'text-[11.5px]'
+                        : 'text-[13px]';
+
+                    if (lines.length === 1) {
+                      return (
+                        <text
+                          textAnchor="middle"
+                          dy="0.35em"
+                          fill={textFill}
+                          style={{ fontFamily: 'IBM Plex Mono, monospace' }}
+                          className={`${fontSizeClass} font-semibold`}
+                        >
+                          {lines[0]}
+                        </text>
+                      );
+                    }
+
+                    const lineHeight = 13;
+                    const startY = -((lines.length - 1) * lineHeight) / 2;
+                    return (
+                      <text
+                        textAnchor="middle"
+                        fill={textFill}
+                        style={{ fontFamily: 'IBM Plex Mono, monospace' }}
+                        className={`${fontSizeClass} font-semibold`}
+                      >
+                        {lines.map((line, lIdx) => (
+                          <tspan
+                            key={lIdx}
+                            x="0"
+                            y={startY + lIdx * lineHeight}
+                            dy="0.35em"
+                          >
+                            {line}
+                          </tspan>
+                        ))}
+                      </text>
+                    );
+                  })()}
                 </g>
               </g>
             );
@@ -407,16 +502,34 @@ export function StateDiagram({
         </svg>
       </div>
 
-      {/* State Role Footer */}
+      {/* State Role & Transition Inspector Footer */}
       <div className="border-t border-cyan-500/20 bg-[#0b1530] px-4 py-2.5 text-xs text-slate-300">
         {selectedState ? (
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <span className="font-mono font-semibold text-cyan-300">
-                {selectedState.label}
-              </span>
-              <span className="mx-2 text-slate-500">·</span>
-              <span>{selectedState.meaning}</span>
+            <div className="space-y-1">
+              <div>
+                <span className="font-mono font-semibold text-cyan-300">
+                  {selectedState.label}
+                </span>
+                <span className="mx-2 text-slate-500">·</span>
+                <span>{selectedState.meaning}</span>
+              </div>
+              {(() => {
+                const outgoing = spec.transitions.filter(
+                  (t) => t.from === selectedState.id
+                );
+                if (outgoing.length === 0) return null;
+                return (
+                  <div className="font-mono text-[11px] text-slate-300 flex flex-wrap gap-x-3 gap-y-1">
+                    {outgoing.map((t, idx) => (
+                      <span key={`${t.symbol}-${t.to}-${idx}`}>
+                        δ({selectedState.label}, {t.symbol}) →{' '}
+                        <strong className="text-cyan-200">{t.to}</strong>
+                      </span>
+                    ))}
+                  </div>
+                );
+              })()}
             </div>
             <button
               type="button"
@@ -427,7 +540,7 @@ export function StateDiagram({
             </button>
           </div>
         ) : (
-          <span>Click any state node to inspect its formal role.</span>
+          <span>Click any state node to inspect its formal role and transitions.</span>
         )}
       </div>
     </div>

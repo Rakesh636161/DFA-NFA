@@ -1,8 +1,10 @@
 import { useState } from 'react';
 import { CircuitBackdrop } from './components/CircuitBackdrop';
 import { ConstructionLabView } from './components/ConstructionLabView';
+import { DfaMinimizationView } from './components/DfaMinimizationView';
 import { HomeView } from './components/HomeView';
 import { Navbar, NavSection } from './components/Navbar';
+import { NfaToDfaView } from './components/NfaToDfaView';
 
 export default function App() {
   const [section, setSection] = useState<NavSection>('home');
@@ -28,6 +30,20 @@ export default function App() {
           <ConstructionLabView
             key="nfa-lab"
             mode="NFA"
+            onBackHome={() => setSection('home')}
+          />
+        )}
+
+        {section === 'nfa-to-dfa' && (
+          <NfaToDfaView
+            key="nfa-to-dfa-lab"
+            onBackHome={() => setSection('home')}
+          />
+        )}
+
+        {section === 'dfa-minimization' && (
+          <DfaMinimizationView
+            key="dfa-minimization-lab"
             onBackHome={() => setSection('home')}
           />
         )}

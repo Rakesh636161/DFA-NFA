@@ -1,7 +1,12 @@
 import { Menu, X } from 'lucide-react';
 import { useState } from 'react';
 
-export type NavSection = 'home' | 'dfa' | 'nfa';
+export type NavSection =
+  | 'home'
+  | 'dfa'
+  | 'nfa'
+  | 'nfa-to-dfa'
+  | 'dfa-minimization';
 
 interface NavbarProps {
   activeSection: NavSection;
@@ -12,6 +17,8 @@ const NAV_ITEMS: { id: NavSection; label: string }[] = [
   { id: 'home', label: 'HOME' },
   { id: 'dfa', label: 'DFA' },
   { id: 'nfa', label: 'NFA' },
+  { id: 'nfa-to-dfa', label: 'NFA TO DFA' },
+  { id: 'dfa-minimization', label: 'DFA MINIMIZATION' },
 ];
 
 export function Navbar({ activeSection, onNavigate }: NavbarProps) {
@@ -34,10 +41,10 @@ export function Navbar({ activeSection, onNavigate }: NavbarProps) {
           AUTOMATA LAB
         </button>
 
-        {/* Zone 2: Exact 4-link navigation */}
+        {/* Zone 2: Lab navigation */}
         <nav
           aria-label="Main Navigation"
-          className="hidden md:flex items-center gap-8 text-xs font-semibold tracking-widest"
+          className="hidden md:flex items-center gap-5 lg:gap-7 text-xs font-semibold tracking-widest"
         >
           {NAV_ITEMS.map((item) => {
             const isActive = activeSection === item.id;

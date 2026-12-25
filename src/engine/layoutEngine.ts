@@ -28,6 +28,49 @@ export interface DiagramLayout {
   edges: GroupedEdge[];
 }
 
+export function wrapStateLabelLines(label: string): string[] {
+  const trimmed = (label ?? '').trim();
+  if (!trimmed || trimmed.toLowerCase() === 'null' || trimmed.toLowerCase() === 'undefined') {
+    return ['∅'];
+  }
+  if (trimmed.length <= 9) return [trimmed];
+
+  // Wrap braced subset labels like {q0, q1, q2} cleanly after commas
+  const parts = trimmed.split(/,\s*/);
+  if (parts.length <= 1) return [trimmed];
+
+  const lines: string[] = [];
+  let current = '';
+  for (let i = 0; i < parts.length; i++) {
+    const token = i < parts.length - 1 ? `${parts[i]},` : parts[i];
+    const candidate = current ? `${current} ${token}` : token;
+    if (current && candidate.length > 10) {
+      lines.push(current);
+      current = token;
+    } else {
+      current = candidate;
+    }
+  }
+  if (current) lines.push(current);
+  return lines;
+}
+
+function pointToSegmentDistance(
+  px: number,
+  py: number,
+  ax: number,
+  ay: number,
+  bx: number,
+  by: number
+): number {
+  const vx = bx - ax;
+  const vy = by - ay;
+  const lenSq = vx * vx + vy * vy;
+  if (lenSq === 0) return Math.hypot(px - ax, py - ay);
+  const t = Math.max(0, Math.min(1, ((px - ax) * vx + (py - ay) * vy) / lenSq));
+  return Math.hypot(px - (ax + t * vx), py - (ay + t * vy));
+}
+
 function buildGroupedEdges(
   transitions: { from: string; symbol: string; to: string }[],
   nodes: Map<string, NodePosition>,
@@ -39,18 +82,33 @@ function buildGroupedEdges(
 
   const edgeGroupMap = new Map<string, { from: string; to: string; symbols: string[] }>();
   for (const t of transitions) {
+    const sym = (t.symbol ?? '').trim();
+    if (!sym || sym.toLowerCase() === 'null' || sym.toLowerCase() === 'undefined') continue;
     const key = `${t.from}-->${t.to}`;
     const existing = edgeGroupMap.get(key);
     if (existing) {
-      if (!existing.symbols.includes(t.symbol)) {
-        existing.symbols.push(t.symbol);
+      if (!existing.symbols.includes(sym)) {
+        existing.symbols.push(sym);
       }
     } else {
-      edgeGroupMap.set(key, { from: t.from, to: t.to, symbols: [t.symbol] });
+      edgeGroupMap.set(key, { from: t.from, to: t.to, symbols: [sym] });
     }
   }
 
+  // Precompute incident vertical bias per node so self-loops open away from crowded arrows
+  const incidentDySum = new Map<string, number>();
+  for (const group of edgeGroupMap.values()) {
+    if (group.from === group.to) continue;
+    const fPos = nodes.get(group.from);
+    const tPos = nodes.get(group.to);
+    if (!fPos || !tPos) continue;
+    incidentDySum.set(group.from, (incidentDySum.get(group.from) ?? 0) + (tPos.y - fPos.y));
+    incidentDySum.set(group.to, (incidentDySum.get(group.to) ?? 0) + (fPos.y - tPos.y));
+  }
+
+  const allNodePositions = Array.from(nodes.values());
   const edges: GroupedEdge[] = [];
+  let longArcCounter = 0;
 
   for (const group of edgeGroupMap.values()) {
     const fromPos = nodes.get(group.from);
@@ -61,18 +119,29 @@ function buildGroupedEdges(
     const isEpsilonOnly = group.symbols.every((s) => s === 'ε');
 
     if (group.from === group.to) {
-      const placeBelow = fromPos.y > height * 0.56;
-      const dir = placeBelow ? 1 : -1;
+      const bias = incidentDySum.get(group.from) ?? 0;
+      const dir =
+        Math.abs(bias) > 12
+          ? bias > 0
+            ? -1
+            : 1
+          : fromPos.y > height * 0.56
+            ? 1
+            : -1;
 
-      const x1 = fromPos.x - 13;
+      const spreadX = nodeRadius > 28 ? Math.round(nodeRadius * 0.45) : 14;
+      const loopReachX = nodeRadius > 28 ? nodeRadius + 22 : 42;
+      const loopReachY = nodeRadius + 62;
+
+      const x1 = fromPos.x - spreadX;
       const y1 = fromPos.y + dir * (nodeRadius - 2);
-      const x2 = fromPos.x + 13;
+      const x2 = fromPos.x + spreadX;
       const y2 = fromPos.y + dir * (nodeRadius - 2);
 
-      const ctrl1x = fromPos.x - 38;
-      const ctrl1y = fromPos.y + dir * (nodeRadius + 56);
-      const ctrl2x = fromPos.x + 38;
-      const ctrl2y = fromPos.y + dir * (nodeRadius + 56);
+      const ctrl1x = fromPos.x - loopReachX;
+      const ctrl1y = fromPos.y + dir * loopReachY;
+      const ctrl2x = fromPos.x + loopReachX;
+      const ctrl2y = fromPos.y + dir * loopReachY;
 
       edges.push({
         from: group.from,
@@ -83,7 +152,7 @@ function buildGroupedEdges(
         isBidirectional: false,
         pathD: `M ${x1.toFixed(1)} ${y1.toFixed(1)} C ${ctrl1x.toFixed(1)} ${ctrl1y.toFixed(1)}, ${ctrl2x.toFixed(1)} ${ctrl2y.toFixed(1)}, ${x2.toFixed(1)} ${y2.toFixed(1)}`,
         labelX: fromPos.x,
-        labelY: fromPos.y + dir * (nodeRadius + 54),
+        labelY: fromPos.y + dir * (nodeRadius + 58),
         isEpsilonOnly,
       });
       continue;
@@ -99,16 +168,30 @@ function buildGroupedEdges(
     const px = -uy;
     const py = ux;
 
+    // Detect if straight segment passes close to any intermediate node circle
+    const hasObstacleNode = allNodePositions.some((other) => {
+      if (other.id === group.from || other.id === group.to) return false;
+      const d = pointToSegmentDistance(other.x, other.y, fromPos.x, fromPos.y, toPos.x, toPos.y);
+      return d < nodeRadius + 24;
+    });
+
     const layerDiff = Math.abs(toPos.layer - fromPos.layer);
     let curveOffset = 0;
     if (reverseExists) {
-      curveOffset = 34;
-    } else if (layerDiff > 1 && Math.abs(dy) < 12) {
-      curveOffset = toPos.layer > fromPos.layer ? -56 : Math.min(118, 60 + layerDiff * 10);
-    } else if (toPos.layer < fromPos.layer && Math.abs(dy) < 25) {
-      curveOffset = Math.min(118, 56 + layerDiff * 10);
+      curveOffset = Math.max(48, Math.round(nodeRadius * 1.25));
+    } else if (hasObstacleNode || (layerDiff > 1 && Math.abs(dy) < 18)) {
+      const stagger = (longArcCounter % 3) * 26;
+      longArcCounter += 1;
+      const baseArc = Math.min(138, 66 + layerDiff * 14 + stagger);
+      // Forward skip edges curve above (-baseArc since py > 0); backward edges also use -baseArc
+      // because py < 0 on leftward chords, bending them smoothly BELOW the main row so corridors never collide.
+      curveOffset = -baseArc;
+    } else if (toPos.layer < fromPos.layer && Math.abs(dy) < 28) {
+      const stagger = (longArcCounter % 3) * 24;
+      longArcCounter += 1;
+      curveOffset = -Math.min(138, 64 + layerDiff * 12 + stagger);
     } else if (toPos.layer < fromPos.layer && layerDiff > 2 && dist > 220) {
-      curveOffset = -64;
+      curveOffset = -74;
     }
 
     const midX = (fromPos.x + toPos.x) / 2 + px * curveOffset;
@@ -123,12 +206,12 @@ function buildGroupedEdges(
     const eDx = toPos.x - midX;
     const eDy = toPos.y - midY;
     const eLen = Math.hypot(eDx, eDy) || 1;
-    const ex = toPos.x - (eDx / eLen) * (nodeRadius + 4);
-    const ey = toPos.y - (eDy / eLen) * (nodeRadius + 4);
+    const ex = toPos.x - (eDx / eLen) * (nodeRadius + 5);
+    const ey = toPos.y - (eDy / eLen) * (nodeRadius + 5);
 
     const quadMidX = 0.25 * sx + 0.5 * midX + 0.25 * ex;
     const quadMidY = 0.25 * sy + 0.5 * midY + 0.25 * ey;
-    const labelPush = curveOffset === 0 ? -14 : Math.sign(curveOffset) * 14;
+    const labelPush = curveOffset === 0 ? -16 : Math.sign(curveOffset) * 16;
 
     edges.push({
       from: group.from,
@@ -144,6 +227,41 @@ function buildGroupedEdges(
     });
   }
 
+  // De-conflict edge label rectangles against node circles and other edge labels
+  const placedBoxes: { x: number; y: number; w: number; h: number }[] = [];
+  for (const edge of edges) {
+    const w = Math.max(26, edge.label.length * 8.5 + 14);
+    const h = 22;
+    let lx = edge.labelX;
+    let ly = edge.labelY;
+
+    const collides = (cx: number, cy: number) => {
+      for (const nPos of allNodePositions) {
+        if (Math.hypot(cx - nPos.x, cy - nPos.y) < nodeRadius + 16) return true;
+      }
+      for (const box of placedBoxes) {
+        if (Math.abs(cx - box.x) < (w + box.w) / 2 + 6 && Math.abs(cy - box.y) < (h + box.h) / 2 + 4) {
+          return true;
+        }
+      }
+      return false;
+    };
+
+    if (collides(lx, ly)) {
+      const offsets = [22, -22, 40, -40, 58, -58];
+      for (const dyOff of offsets) {
+        if (!collides(lx, ly + dyOff)) {
+          ly += dyOff;
+          break;
+        }
+      }
+    }
+
+    edge.labelX = lx;
+    edge.labelY = ly;
+    placedBoxes.push({ x: lx, y: ly, w, h });
+  }
+
   return edges;
 }
 
@@ -152,7 +270,23 @@ export function computeDiagramLayout(
   visibleStates?: string[],
   visibleTransitions?: ActiveTransitionRef[]
 ): DiagramLayout {
-  const nodeRadius = 28;
+  const maxLineLength = spec.states.reduce((maxLen, s) => {
+    const lines = wrapStateLabelLines(s.label);
+    const localMax = lines.reduce((m, l) => Math.max(m, l.length), 0);
+    return Math.max(maxLen, localMax);
+  }, 0);
+  const maxLineCount = spec.states.reduce(
+    (maxC, s) => Math.max(maxC, wrapStateLabelLines(s.label).length),
+    1
+  );
+
+  // Preserve 28px radius for standard short labels (q0..q14, M0..M9),
+  // and expand cleanly when subset labels like {q0, q1, q2} are rendered inside circles.
+  const nodeRadius =
+    maxLineLength <= 5 && maxLineCount === 1
+      ? 28
+      : Math.max(36, Math.min(50, Math.round(22 + maxLineLength * 2.1 + (maxLineCount - 1) * 5)));
+  const extraRadius = nodeRadius - 28;
   const n = spec.states.length;
 
   // Assign BFS layers from initialState on the full spec so positions stay 100% stable during animation
@@ -191,10 +325,10 @@ export function computeDiagramLayout(
   const numLayers = Math.max(...Array.from(layers.keys()), 0) + 1;
   const maxRowsInAnyLayer = Math.max(...Array.from(layers.values()).map((a) => a.length), 1);
 
-  const leftPadding = 115;
-  const rightPadding = 95;
-  const topPadding = 112;
-  const bottomPadding = 108;
+  const leftPadding = 130 + extraRadius;
+  const rightPadding = 115 + extraRadius;
+  const topPadding = 130 + extraRadius;
+  const bottomPadding = 130 + extraRadius;
 
   const fullNodes = new Map<string, NodePosition>();
   let width: number;
@@ -204,11 +338,11 @@ export function computeDiagramLayout(
     // Wrap long chains (e.g. LCM = 15 modular DFAs) into clean multi-row layout
     const cols = Math.min(6, Math.ceil(numLayers / Math.ceil(numLayers / 6)));
     const rows = Math.ceil(numLayers / cols);
-    const horizontalGap = 155;
-    const verticalGap = 135;
+    const horizontalGap = 175 + extraRadius * 2.2;
+    const verticalGap = 155 + extraRadius * 2.2;
 
-    width = Math.max(760, leftPadding + (cols - 1) * horizontalGap + rightPadding);
-    height = Math.max(300, topPadding + (rows - 1) * verticalGap + bottomPadding);
+    width = Math.max(820, leftPadding + (cols - 1) * horizontalGap + rightPadding);
+    height = Math.max(340, topPadding + (rows - 1) * verticalGap + bottomPadding);
 
     const sortedLayerIndices = Array.from(layers.keys()).sort((a, b) => a - b);
     sortedLayerIndices.forEach((layerIdx, idx) => {
@@ -225,15 +359,17 @@ export function computeDiagramLayout(
       });
     });
   } else {
-    const horizontalGap = numLayers <= 3 ? 210 : numLayers <= 5 ? 175 : 150;
-    const verticalGap = maxRowsInAnyLayer <= 2 ? 128 : 115;
+    const horizontalGap =
+      (numLayers <= 3 ? 235 : numLayers <= 5 ? 205 : 185) + extraRadius * 2.4;
+    const verticalGap =
+      (maxRowsInAnyLayer <= 2 ? 156 : 144) + extraRadius * 2.2;
 
     width = Math.max(
-      760,
+      800,
       leftPadding + Math.max(1, numLayers - 1) * horizontalGap + rightPadding
     );
     height = Math.max(
-      290,
+      340,
       topPadding + Math.max(0, maxRowsInAnyLayer - 1) * verticalGap + bottomPadding
     );
 
@@ -253,8 +389,8 @@ export function computeDiagramLayout(
         const staggerY =
           maxRowsInAnyLayer === 1 && n >= 4 && layerIdx > 0 && layerIdx < numLayers - 1
             ? layerIdx % 2 === 1
-              ? -14
-              : 14
+              ? -18
+              : 18
             : 0;
         fullNodes.set(id, {
           id,
